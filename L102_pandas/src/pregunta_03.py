@@ -1,3 +1,6 @@
+import pandas as pd
+
+
 def pregunta_03():
     """
     Usando `data/tbl0.tsv`, cuente cuántos registros hay para cada categoría
@@ -12,5 +15,10 @@ def pregunta_03():
         C     5
         ...
     """
+    df = pd.read_csv("data/tbl0.tsv", sep="\t")
 
-    raise NotImplementedError
+    return df.groupby("c1").size()
+
+
+if __name__ == "__main__":
+    print(pregunta_03())
