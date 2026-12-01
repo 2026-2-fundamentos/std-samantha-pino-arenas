@@ -1,61 +1,156 @@
+
+from pathlib import Path
+
 import pandas as pd
 
 
 def pregunta_01() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """
-    Una autoridad aeronáutica publica cada año un ranking de aerolíneas según
-    su tasa de demora, y algunas aerolíneas se quejan de que es injusto: las
-    demoras se acumulan a lo largo del día, de modo que una aerolínea con
-    muchos vuelos en la tarde y la noche parece peor aunque opere igual de
-    bien que las demás. Su tarea es construir un ranking que tenga en cuenta
-    la mezcla de horarios de cada aerolínea.
 
-    El archivo `data/flights_by_carrier_day_hour.csv.gz` tiene los vuelos
-    nacionales entre 2006 y 2008, agregados por año, mes, día de la semana,
-    hora programada de salida (`scheduled_departure_hour`) y aerolínea
-    (`reporting_airline`). Use las columnas `operated_flights` (vuelos
-    operados) y `delayed_departure_15_flights` (vuelos que salieron con 15
-    minutos o más de demora).
+    # Rutas
+    base_dir = Path(__file__).resolve().parents[1]
+    data_path = base_dir / "data" / "flights_by_carrier_day_hour.csv.gz"
+    output_dir = base_dir / "submission"
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    Siga estos pasos:
+    # Leer datos
+    df = pd.read_csv(data_path, compression="gzip")
 
-    1. Calcule la tasa nacional de demora de cada hora programada de salida:
-       vuelos demorados sobre vuelos operados, con todas las aerolíneas
-       juntas.
-    2. Para cada aerolínea, calcule las demoras esperadas: en cada hora,
-       multiplique sus vuelos operados por la tasa nacional de esa hora, y
-       sume sobre todas las horas. Son las demoras que tendría si en cada hora
-       se comportara como el promedio nacional.
-    3. Divida las demoras observadas entre las esperadas. Un valor mayor que 1
-       significa que la aerolínea se demora más de lo que explican sus
-       horarios.
+    # 1. Calcular tasas nacionales por hora
+    hourly_delay_rates = (
+        df.groupby("scheduled_departure_hour", as_index=False)
+        .agg(
+            operated_flights=("operated_flights", "sum"),
+            delayed_departure_15_flights=(
+                "delayed_departure_15_flights", "sum"
+            )
+        )
+    )
 
-    Genere dos archivos en `submission/`, sin el índice de Pandas y con las
-    columnas en el orden indicado:
+    hourly_delay_rates["delay_rate"] = (
+        hourly_delay_rates["delayed_departure_15_flights"]
+        / hourly_delay_rates["operated_flights"]
+    )
 
-    1. `hourly_delay_rates.csv`, con una fila por hora, de 0 a 23:
-       `scheduled_departure_hour`, `operated_flights`,
-       `delayed_departure_15_flights` y `delay_rate`.
+    # Asegurar que estén las 24 horas
+    hours = pd.DataFrame({
+        "scheduled_departure_hour": range(24)
+    })
 
-    2. `carrier_adjusted_delays.csv`, con una fila por aerolínea:
-       `reporting_airline`, `operated_flights`,
-       `delayed_departure_15_flights`, `delay_rate` (la tasa sin ajustar),
-       `expected_delayed_flights`, `observed_to_expected_ratio`, `crude_rank`
-       y `adjusted_rank`. Incluya solamente aerolíneas con al menos 100 000
-       vuelos operados. `crude_rank` es la posición según `delay_rate` y
-       `adjusted_rank` la posición según `observed_to_expected_ratio`; en
-       ambos, 1 es la peor aerolínea. Ordene la tabla por `adjusted_rank`.
+    hourly_delay_rates = hours.merge(
+        hourly_delay_rates,
+        on="scheduled_departure_hour",
+        how="left"
+    )
 
-    Compare los dos rankings: las aerolíneas que cambian de posición son las
-    que el ranking sin ajustar juzga mal por sus horarios.
+    # 2. Calcular vuelos y demoras por aerolínea y hora
+    carrier_hourly = (
+        df.groupby(
+            ["reporting_airline", "scheduled_departure_hour"],
+            as_index=False
+        )
+        .agg(
+            operated_flights=("operated_flights", "sum"),
+            delayed_departure_15_flights=(
+                "delayed_departure_15_flights", "sum"
+            )
+        )
+    )
 
-    La función también debe retornar las dos tablas, en el mismo orden.
+    # Incorporar tasa nacional por hora
+    carrier_hourly = carrier_hourly.merge(
+        hourly_delay_rates[
+            ["scheduled_departure_hour", "delay_rate"]
+        ],
+        on="scheduled_departure_hour",
+        how="left"
+    )
 
-    Ejemplo del formato de `carrier_adjusted_delays.csv`:
+    # Demoras esperadas
+    carrier_hourly["expected_delayed_flights"] = (
+        carrier_hourly["operated_flights"]
+        * carrier_hourly["delay_rate"]
+    )
 
-        reporting_airline,operated_flights,...,crude_rank,adjusted_rank
-        EV,819223,...,1,1
-        ...
-    """
+    # 3. Consolidar resultados por aerolínea
+    carrier_adjusted_delays = (
+        carrier_hourly.groupby("reporting_airline", as_index=False)
+        .agg(
+            operated_flights=("operated_flights", "sum"),
+            delayed_departure_15_flights=(
+                "delayed_departure_15_flights", "sum"
+            ),
+            expected_delayed_flights=(
+                "expected_delayed_flights", "sum"
+            )
+        )
+    )
 
-    raise NotImplementedError
+    # Tasa de demora sin ajustar
+    carrier_adjusted_delays["delay_rate"] = (
+        carrier_adjusted_delays["delayed_departure_15_flights"]
+        / carrier_adjusted_delays["operated_flights"]
+    )
+
+    # Relación entre demoras observadas y esperadas
+    carrier_adjusted_delays["observed_to_expected_ratio"] = (
+        carrier_adjusted_delays["delayed_departure_15_flights"]
+        / carrier_adjusted_delays["expected_delayed_flights"]
+    )
+
+    # Filtrar aerolíneas con al menos 100.000 vuelos
+    carrier_adjusted_delays = carrier_adjusted_delays[
+        carrier_adjusted_delays["operated_flights"] >= 100000
+    ].copy()
+
+    # Ranking sin ajustar: 1 es la peor
+    carrier_adjusted_delays["crude_rank"] = (
+        carrier_adjusted_delays["delay_rate"]
+        .rank(method="min", ascending=False)
+        .astype(int)
+    )
+
+    # Ranking ajustado: 1 es la peor
+    carrier_adjusted_delays["adjusted_rank"] = (
+        carrier_adjusted_delays["observed_to_expected_ratio"]
+        .rank(method="min", ascending=False)
+        .astype(int)
+    )
+
+    # Ordenar por ranking ajustado
+    carrier_adjusted_delays = (
+        carrier_adjusted_delays
+        .sort_values("adjusted_rank")
+        .reset_index(drop=True)
+    )
+
+    # Orden de columnas
+    hourly_delay_rates = hourly_delay_rates[[
+        "scheduled_departure_hour",
+        "operated_flights",
+        "delayed_departure_15_flights",
+        "delay_rate"
+    ]]
+
+    carrier_adjusted_delays = carrier_adjusted_delays[[
+        "reporting_airline",
+        "operated_flights",
+        "delayed_departure_15_flights",
+        "delay_rate",
+        "expected_delayed_flights",
+        "observed_to_expected_ratio",
+        "crude_rank",
+        "adjusted_rank"
+    ]]
+
+    # Guardar archivos
+    hourly_delay_rates.to_csv(
+        output_dir / "hourly_delay_rates.csv",
+        index=False
+    )
+
+    carrier_adjusted_delays.to_csv(
+        output_dir / "carrier_adjusted_delays.csv",
+        index=False
+    )
+
+    return hourly_delay_rates, carrier_adjusted_delays
